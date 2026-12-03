@@ -9,5 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="logo.png" LogicalName="logo.png" Condition="Exists('logo.png')" />
+    <EmbeddedResource Include="launcher_version.txt" LogicalName="launcher_version.txt" Condition="Exists('launcher_version.txt')" />
   </ItemGroup>
 </Project>
