@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -37,42 +38,87 @@ namespace RecXLauncher
         enum Mode { Install, Update, Play }
         Mode mode = Mode.Install;
         string remoteVersion = "";
+        bool busy;
 
         readonly HttpClient http = new HttpClient();
+        readonly Label title = new Label();
         readonly Label status = new Label();
         readonly ProgressBar bar = new ProgressBar();
         readonly Button action = new Button();
+        readonly Button uninstall = new Button();
 
         public LauncherForm()
         {
             Text = "RecX Launcher";
-            ClientSize = new Size(520, 200);
+            ClientSize = new Size(640, 400);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.FromArgb(24, 24, 28);
             ForeColor = Color.White;
             Font = new Font("Segoe UI", 10);
+            DoubleBuffered = true;
 
-            var title = new Label { Text = "RecX", Font = new Font("Segoe UI", 22, FontStyle.Bold), AutoSize = true, Location = new Point(20, 15) };
-            status.SetBounds(22, 70, 476, 24);
+            var bg = LoadBackground();
+            if (bg != null) { BackgroundImage = bg; BackgroundImageLayout = ImageLayout.None; }
+
+            title.Text = "RecX";
+            title.Font = new Font("Segoe UI", 22, FontStyle.Bold);
+            title.AutoSize = true;
+            title.Location = new Point(22, 16);
+            title.BackColor = Color.Transparent;
+
+            status.SetBounds(24, 288, 592, 24);
+            status.BackColor = Color.Transparent;
             status.Text = "Checking for updates...";
-            bar.SetBounds(22, 100, 476, 18);
-            action.SetBounds(22, 135, 476, 45);
-            action.FlatStyle = FlatStyle.Flat;
-            action.FlatAppearance.BorderSize = 0;
-            action.BackColor = Color.FromArgb(255, 120, 40);
-            action.ForeColor = Color.White;
+
+            bar.SetBounds(24, 316, 592, 16);
+
+            action.SetBounds(24, 342, 440, 44);
+            StyleButton(action, Color.FromArgb(255, 120, 40));
             action.Font = new Font("Segoe UI", 12, FontStyle.Bold);
             action.Text = "...";
             action.Enabled = false;
             action.Click += OnClick;
-            Controls.AddRange(new Control[] { title, status, bar, action });
+
+            uninstall.SetBounds(474, 342, 142, 44);
+            StyleButton(uninstall, Color.FromArgb(70, 70, 78));
+            uninstall.Text = "UNINSTALL";
+            uninstall.Visible = false;
+            uninstall.Click += OnUninstall;
+
+            Controls.AddRange(new Control[] { title, status, bar, action, uninstall });
 
             http.Timeout = Timeout.InfiniteTimeSpan;
             http.DefaultRequestHeaders.UserAgent.ParseAdd("RecXLauncher/1.0");
             Directory.CreateDirectory(root);
             Shown += async (_, _) => await CheckAsync();
+        }
+
+        static void StyleButton(Button b, Color c)
+        {
+            b.FlatStyle = FlatStyle.Flat;
+            b.FlatAppearance.BorderSize = 0;
+            b.BackColor = c;
+            b.ForeColor = Color.White;
+            b.Cursor = Cursors.Hand;
+        }
+
+        Image? LoadBackground()
+        {
+            using var s = typeof(LauncherForm).Assembly.GetManifestResourceStream("logo.png");
+            if (s == null) return null;
+            using var logo = Image.FromStream(s);
+            var bmp = new Bitmap(ClientSize.Width, ClientSize.Height);
+            using var g = Graphics.FromImage(bmp);
+            g.Clear(BackColor);
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            float scale = Math.Min((float)bmp.Width / logo.Width, (float)bmp.Height / logo.Height);
+            int w = (int)(logo.Width * scale), h = (int)(logo.Height * scale);
+            g.DrawImage(logo, (bmp.Width - w) / 2, (bmp.Height - h) / 2, w, h);
+            using var shade = new SolidBrush(Color.FromArgb(110, 0, 0, 0));
+            g.FillRectangle(shade, 0, 0, bmp.Width, bmp.Height);
+            return bmp;
         }
 
         async Task CheckAsync()
@@ -101,12 +147,17 @@ namespace RecXLauncher
             action.Text = m == Mode.Play ? "PLAY" : m == Mode.Update ? "UPDATE" : "INSTALL";
             status.Text = text;
             action.Enabled = true;
+            uninstall.Visible = FindExe() != null;
+            uninstall.Enabled = true;
         }
 
         async void OnClick(object? sender, EventArgs e)
         {
+            if (busy) return;
             if (mode == Mode.Play) { Launch(); return; }
+            busy = true;
             action.Enabled = false;
+            uninstall.Enabled = false;
             try
             {
                 await InstallAsync();
@@ -117,6 +168,27 @@ namespace RecXLauncher
             catch (Exception ex)
             {
                 SetMode(mode, "Error: " + ex.Message);
+            }
+            finally { busy = false; }
+        }
+
+        void OnUninstall(object? sender, EventArgs e)
+        {
+            if (busy) return;
+            var answer = MessageBox.Show("Uninstall RecX? This deletes all game files.", "Uninstall",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+            if (answer != DialogResult.Yes) return;
+            try
+            {
+                if (Directory.Exists(GameDir)) Directory.Delete(GameDir, true);
+                if (Directory.Exists(TempDir)) Directory.Delete(TempDir, true);
+                if (File.Exists(VersionFile)) File.Delete(VersionFile);
+                bar.Value = 0;
+                SetMode(Mode.Install, "Uninstalled.");
+            }
+            catch (Exception ex)
+            {
+                status.Text = "Uninstall failed (close the game first): " + ex.Message;
             }
         }
 
