@@ -29,6 +29,7 @@ namespace RecXLauncher
         const string Repo = "retrorecgwp-lgtm/Rec-X-Launcher";
         const string PartPrefix = "RecRoom2023April.zip.part";
         static string BaseUrl => $"https://github.com/{Repo}/releases/latest/download/";
+        static string LauncherUrl => $"https://github.com/{Repo}/releases/download/launcher/";
 
         readonly string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RecX");
         string GameDir => Path.Combine(root, "Game");
@@ -92,7 +93,11 @@ namespace RecXLauncher
             http.Timeout = Timeout.InfiniteTimeSpan;
             http.DefaultRequestHeaders.UserAgent.ParseAdd("RecXLauncher/1.0");
             Directory.CreateDirectory(root);
-            Shown += async (_, _) => await CheckAsync();
+            Shown += async (_, _) =>
+            {
+                if (await SelfUpdateAsync()) return;
+                await CheckAsync();
+            };
         }
 
         static void StyleButton(Button b, Color c)
@@ -120,6 +125,73 @@ namespace RecXLauncher
             g.FillRectangle(shade, 0, 0, bmp.Width, bmp.Height);
             return bmp;
         }
+
+        // ---------- Launcher self-update ----------
+
+        static int LocalLauncherVersion()
+        {
+            using var s = typeof(LauncherForm).Assembly.GetManifestResourceStream("launcher_version.txt");
+            if (s == null) return 0;
+            using var r = new StreamReader(s);
+            return int.TryParse(r.ReadToEnd().Trim(), out var v) ? v : 0;
+        }
+
+        async Task<bool> SelfUpdateAsync()
+        {
+            string exe = Environment.ProcessPath ?? "";
+            if (exe == "" || !exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
+            string old = exe + ".old";
+            string tmp = exe + ".new";
+            try { if (File.Exists(old)) File.Delete(old); } catch { }
+
+            try
+            {
+                string text = (await http.GetStringAsync(LauncherUrl + "launcher_version.txt")).Trim();
+                if (!int.TryParse(text, out int remote) || remote <= LocalLauncherVersion()) return false;
+
+                status.Text = "Updating launcher...";
+                using (var resp = await http.GetAsync(LauncherUrl + "RecXLauncher.exe", HttpCompletionOption.ResponseHeadersRead))
+                {
+                    resp.EnsureSuccessStatusCode();
+                    long total = resp.Content.Headers.ContentLength ?? -1;
+                    await using var src = await resp.Content.ReadAsStreamAsync();
+                    await using var dst = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20, true);
+                    var buf = new byte[1 << 20];
+                    long done = 0;
+                    int n;
+                    while ((n = await src.ReadAsync(buf)) > 0)
+                    {
+                        await dst.WriteAsync(buf.AsMemory(0, n));
+                        done += n;
+                        if (total > 0) bar.Value = (int)(done * 100 / total);
+                    }
+                }
+
+                try
+                {
+                    File.Move(exe, old, true);
+                    File.Move(tmp, exe, true);
+                }
+                catch
+                {
+                    if (!File.Exists(exe) && File.Exists(old)) File.Move(old, exe);
+                    throw;
+                }
+
+                Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true });
+                Close();
+                return true;
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                bar.Value = 0;
+                status.Text = "Checking for updates...";
+                return false;
+            }
+        }
+
+        // ---------- Game install / update ----------
 
         async Task CheckAsync()
         {
