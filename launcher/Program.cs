@@ -47,6 +47,7 @@ namespace RecXLauncher
         readonly Label title = new Label();
         readonly Label status = new Label();
         readonly ProgressBar bar = new ProgressBar();
+        readonly CheckBox launchInVr = new CheckBox();
         readonly Button action = new Button();
         readonly Button uninstall = new Button();
 
@@ -71,6 +72,12 @@ namespace RecXLauncher
             title.Location = new Point(22, 16);
             title.BackColor = Color.Transparent;
 
+            launchInVr.Text = "Launch in VR";
+            launchInVr.SetBounds(24, 254, 142, 28);
+            launchInVr.BackColor = BackColor;
+            launchInVr.Checked = false;
+            launchInVr.Visible = false;
+
             status.SetBounds(24, 288, 592, 24);
             status.BackColor = Color.Transparent;
             status.Text = "Checking for updates...";
@@ -90,7 +97,7 @@ namespace RecXLauncher
             uninstall.Visible = false;
             uninstall.Click += OnUninstall;
 
-            Controls.AddRange(new Control[] { title, status, bar, action, uninstall });
+            Controls.AddRange(new Control[] { title, status, bar, launchInVr, action, uninstall });
 
             http.Timeout = Timeout.InfiniteTimeSpan;
             http.DefaultRequestHeaders.UserAgent.ParseAdd("RecXLauncher/1.0");
@@ -153,18 +160,7 @@ namespace RecXLauncher
                 using (var resp = await http.GetAsync(LauncherUrl + "RecXLauncher.exe", HttpCompletionOption.ResponseHeadersRead))
                 {
                     resp.EnsureSuccessStatusCode();
-                    long total = resp.Content.Headers.ContentLength ?? -1;
-                    await using var src = await resp.Content.ReadAsStreamAsync();
-                    await using var dst = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20, true);
-                    var buf = new byte[1 << 20];
-                    long done = 0;
-                    int n;
-                    while ((n = await src.ReadAsync(buf)) > 0)
-                    {
-                        await dst.WriteAsync(buf.AsMemory(0, n));
-                        done += n;
-                        if (total > 0) bar.Value = (int)(done * 100 / total);
-                    }
+                    await DownloadFileAsync(resp.Content, tmp, "Updating launcher");
                 }
 
                 try
@@ -189,6 +185,49 @@ namespace RecXLauncher
                 status.Text = "Checking for updates...";
                 return false;
             }
+        }
+
+        async Task DownloadFileAsync(HttpContent content, string path, string label)
+        {
+            long? total = content.Headers.ContentLength;
+            status.Text = label + "...";
+            bar.Value = 0;
+            await using var source = await content.ReadAsStreamAsync();
+            await using var destination = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20, true);
+            long received = 0, previous = 0;
+            var clock = Stopwatch.StartNew();
+            var buffer = new byte[1 << 20];
+
+            // Both the read loop and the timer run on the form's UI context.
+            // The timer also refreshes the rate when the connection stalls.
+            using var timer = new System.Windows.Forms.Timer { Interval = 1000 };
+            void UpdateRate(object? sender, EventArgs e)
+            {
+                double seconds = clock.Elapsed.TotalSeconds;
+                double rate = seconds > 0 ? (received - previous) / seconds : 0;
+                previous = received;
+                clock.Restart();
+                string speed = rate >= 1_000_000 ? $"{rate / 1_000_000:F1} MB/s" : $"{rate / 1000:F0} kB/s";
+                string progress = $"{received / 1_000_000d:F1} MB";
+                if (total is > 0)
+                {
+                    bar.Value = (int)Math.Min(100, 100d * received / total.Value);
+                    progress = $"{bar.Value}% ({received / 1_000_000d:F1} / {total.Value / 1_000_000d:F1} MB)";
+                }
+                status.Text = $"{label}... {progress} · {speed}";
+            }
+
+            timer.Tick += UpdateRate;
+            timer.Start();
+            int count;
+            while ((count = await source.ReadAsync(buffer)) > 0)
+            {
+                received += count;
+                await destination.WriteAsync(buffer.AsMemory(0, count));
+            }
+            timer.Stop();
+            if (previous == 0 || received != previous)
+                UpdateRate(null, EventArgs.Empty);
         }
 
         async Task CheckAsync()
@@ -241,7 +280,8 @@ namespace RecXLauncher
                         if (inServer) serverHeader = i;
                         continue;
                     }
-                    if (inServer && t.StartsWith("Address", StringComparison.OrdinalIgnoreCase) && t.Contains('='))
+                    int equals = t.IndexOf('=');
+                    if (inServer && equals >= 0 && t.Substring(0, equals).Trim().Equals("Address", StringComparison.OrdinalIgnoreCase))
                     {
                         idx = i;
                         break;
@@ -250,7 +290,8 @@ namespace RecXLauncher
 
                 if (idx >= 0)
                 {
-                    if (lines[idx].Trim() == line) return;
+                    string address = lines[idx].Substring(lines[idx].IndexOf('=') + 1).Trim();
+                    if (address.Length != 0 && !address.Equals("localhost", StringComparison.OrdinalIgnoreCase)) return;
                     lines[idx] = line;
                 }
                 else if (serverHeader >= 0)
@@ -306,6 +347,7 @@ namespace RecXLauncher
         void SetMode(Mode m, string text)
         {
             mode = m;
+            launchInVr.Visible = m == Mode.Play;
             action.Text = m == Mode.Play ? "PLAY" : m == Mode.Update ? "UPDATE" : "INSTALL";
             status.Text = text;
             action.Enabled = true;
@@ -386,26 +428,7 @@ namespace RecXLauncher
 
                 if (total > 0 && File.Exists(path) && new FileInfo(path).Length == total) continue;
 
-                await using var src = await resp.Content.ReadAsStreamAsync();
-                await using var dst = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20, true);
-                var buf = new byte[1 << 20];
-                long done = 0;
-                int n, last = -1;
-                while ((n = await src.ReadAsync(buf)) > 0)
-                {
-                    await dst.WriteAsync(buf.AsMemory(0, n));
-                    done += n;
-                    if (total > 0)
-                    {
-                        int pct = (int)(done * 100 / total);
-                        if (pct != last)
-                        {
-                            last = pct;
-                            bar.Value = pct;
-                            status.Text = $"Downloading part {i}... {pct}% ({done / 1048576} / {total / 1048576} MB)";
-                        }
-                    }
-                }
+                await DownloadFileAsync(resp.Content, path, $"Downloading part {i}");
             }
 
             status.Text = "Installing...";
@@ -459,7 +482,12 @@ namespace RecXLauncher
             await SyncFilesAsync();
             EnsureServerConfig();
             status.Text = "Starting RecX...";
-            Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = Path.GetDirectoryName(exe)!, UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(exe)
+            {
+                WorkingDirectory = Path.GetDirectoryName(exe)!,
+                UseShellExecute = true,
+                Arguments = launchInVr.Checked ? "+forcemode:vr" : "+forcemode:screen"
+            });
             Close();
         }
     }
