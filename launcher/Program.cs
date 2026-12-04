@@ -45,6 +45,7 @@ namespace RecXLauncher
         readonly Label title = new Label();
         readonly Label status = new Label();
         readonly ProgressBar bar = new ProgressBar();
+        readonly CheckBox launchInVr = new CheckBox();
         readonly Button action = new Button();
         readonly Button uninstall = new Button();
 
@@ -69,6 +70,12 @@ namespace RecXLauncher
             title.Location = new Point(22, 16);
             title.BackColor = Color.Transparent;
 
+            launchInVr.Text = "Launch in VR";
+            launchInVr.SetBounds(24, 254, 142, 28);
+            launchInVr.BackColor = BackColor;
+            launchInVr.Checked = false;
+            launchInVr.Visible = false;
+
             status.SetBounds(24, 288, 592, 24);
             status.BackColor = Color.Transparent;
             status.Text = "Checking for updates...";
@@ -88,7 +95,7 @@ namespace RecXLauncher
             uninstall.Visible = false;
             uninstall.Click += OnUninstall;
 
-            Controls.AddRange(new Control[] { title, status, bar, action, uninstall });
+            Controls.AddRange(new Control[] { title, status, bar, launchInVr, action, uninstall });
 
             http.Timeout = Timeout.InfiniteTimeSpan;
             http.DefaultRequestHeaders.UserAgent.ParseAdd("RecXLauncher/1.0");
@@ -216,6 +223,7 @@ namespace RecXLauncher
         void SetMode(Mode m, string text)
         {
             mode = m;
+            launchInVr.Visible = m == Mode.Play;
             action.Text = m == Mode.Play ? "PLAY" : m == Mode.Update ? "UPDATE" : "INSTALL";
             status.Text = text;
             action.Enabled = true;
@@ -412,7 +420,12 @@ namespace RecXLauncher
                 MessageBox.Show("Could not update the RecX server address. " + ex.Message, "RecX Launcher");
                 return;
             }
-            Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = gameDirectory, UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(exe)
+            {
+                WorkingDirectory = gameDirectory,
+                UseShellExecute = true,
+                Arguments = launchInVr.Checked ? "+forcemode:vr" : "+forcemode:screen"
+            });
             Close();
         }
     }
