@@ -355,11 +355,64 @@ namespace RecXLauncher
                 ?? exes.FirstOrDefault();
         }
 
+        internal static void RepairServerAddress(string gameDirectory)
+        {
+            const string communityHost = "overthrow-synergy-overhung.ngrok-free.dev";
+            string config = Path.Combine(gameDirectory, "BepInEx", "config", "rec.patcher2023.cfg");
+            // With no config yet, RecPatcher uses its built-in community host.
+            if (!File.Exists(config)) return;
+
+            bool inServer = false, changed = false;
+            string[] lines;
+            System.Text.Encoding encoding;
+            using (var reader = new StreamReader(config, detectEncodingFromByteOrderMarks: true))
+            {
+                lines = reader.ReadToEnd().Split('\n');
+                encoding = reader.CurrentEncoding;
+            }
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i].Trim();
+                if (line.StartsWith("[") && line.EndsWith("]"))
+                    inServer = line.Equals("[Server]", StringComparison.OrdinalIgnoreCase);
+                if (!inServer) continue;
+
+                int separator = line.IndexOf('=');
+                if (separator < 0 || !line.Substring(0, separator).Trim().Equals("Address", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (!line.Substring(separator + 1).Trim().Equals("localhost", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                lines[i] = lines[i].Replace("localhost", communityHost, StringComparison.OrdinalIgnoreCase);
+                changed = true;
+            }
+
+            if (!changed) return;
+            string temporary = config + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(temporary, string.Join("\n", lines), encoding);
+                File.Replace(temporary, config, null);
+            }
+            finally { File.Delete(temporary); }
+        }
+
         void Launch()
         {
             var exe = FindExe();
             if (exe == null) { SetMode(Mode.Install, "Game files missing - click INSTALL."); return; }
-            Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = Path.GetDirectoryName(exe)!, UseShellExecute = true });
+            string gameDirectory = Path.GetDirectoryName(exe)!;
+            try
+            {
+                RepairServerAddress(gameDirectory);
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                MessageBox.Show("Could not update the RecX server address. " + ex.Message, "RecX Launcher");
+                return;
+            }
+            Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = gameDirectory, UseShellExecute = true });
             Close();
         }
     }
