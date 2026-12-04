@@ -1,0 +1,2 @@
+RecXUiSwap.dll|BepInEx/plugins/RecXUiSwap/RecXUiSwap.dll
+logo.png|BepInEx/plugins/RecXUiSwap/logo.png
