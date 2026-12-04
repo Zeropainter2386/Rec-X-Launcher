@@ -160,18 +160,7 @@ namespace RecXLauncher
                 using (var resp = await http.GetAsync(LauncherUrl + "RecXLauncher.exe", HttpCompletionOption.ResponseHeadersRead))
                 {
                     resp.EnsureSuccessStatusCode();
-                    long total = resp.Content.Headers.ContentLength ?? -1;
-                    await using var src = await resp.Content.ReadAsStreamAsync();
-                    await using var dst = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20, true);
-                    var buf = new byte[1 << 20];
-                    long done = 0;
-                    int n;
-                    while ((n = await src.ReadAsync(buf)) > 0)
-                    {
-                        await dst.WriteAsync(buf.AsMemory(0, n));
-                        done += n;
-                        if (total > 0) bar.Value = (int)(done * 100 / total);
-                    }
+                    await DownloadFileAsync(resp.Content, tmp, "Updating launcher");
                 }
 
                 try
@@ -196,6 +185,49 @@ namespace RecXLauncher
                 status.Text = "Checking for updates...";
                 return false;
             }
+        }
+
+        async Task DownloadFileAsync(HttpContent content, string path, string label)
+        {
+            long? total = content.Headers.ContentLength;
+            status.Text = label + "...";
+            bar.Value = 0;
+            await using var source = await content.ReadAsStreamAsync();
+            await using var destination = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20, true);
+            long received = 0, previous = 0;
+            var clock = Stopwatch.StartNew();
+            var buffer = new byte[1 << 20];
+
+            // Both the read loop and the timer run on the form's UI context.
+            // The timer also refreshes the rate when the connection stalls.
+            using var timer = new System.Windows.Forms.Timer { Interval = 1000 };
+            void UpdateRate(object? sender, EventArgs e)
+            {
+                double seconds = clock.Elapsed.TotalSeconds;
+                double rate = seconds > 0 ? (received - previous) / seconds : 0;
+                previous = received;
+                clock.Restart();
+                string speed = rate >= 1_000_000 ? $"{rate / 1_000_000:F1} MB/s" : $"{rate / 1000:F0} kB/s";
+                string progress = $"{received / 1_000_000d:F1} MB";
+                if (total is > 0)
+                {
+                    bar.Value = (int)Math.Min(100, 100d * received / total.Value);
+                    progress = $"{bar.Value}% ({received / 1_000_000d:F1} / {total.Value / 1_000_000d:F1} MB)";
+                }
+                status.Text = $"{label}... {progress} · {speed}";
+            }
+
+            timer.Tick += UpdateRate;
+            timer.Start();
+            int count;
+            while ((count = await source.ReadAsync(buffer)) > 0)
+            {
+                received += count;
+                await destination.WriteAsync(buffer.AsMemory(0, count));
+            }
+            timer.Stop();
+            if (previous == 0 || received != previous)
+                UpdateRate(null, EventArgs.Empty);
         }
 
         // ---------- Game install / update ----------
@@ -298,26 +330,7 @@ namespace RecXLauncher
 
                 if (total > 0 && File.Exists(path) && new FileInfo(path).Length == total) continue;
 
-                await using var src = await resp.Content.ReadAsStreamAsync();
-                await using var dst = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20, true);
-                var buf = new byte[1 << 20];
-                long done = 0;
-                int n, last = -1;
-                while ((n = await src.ReadAsync(buf)) > 0)
-                {
-                    await dst.WriteAsync(buf.AsMemory(0, n));
-                    done += n;
-                    if (total > 0)
-                    {
-                        int pct = (int)(done * 100 / total);
-                        if (pct != last)
-                        {
-                            last = pct;
-                            bar.Value = pct;
-                            status.Text = $"Downloading part {i}... {pct}% ({done / 1048576} / {total / 1048576} MB)";
-                        }
-                    }
-                }
+                await DownloadFileAsync(resp.Content, path, $"Downloading part {i}");
             }
 
             status.Text = "Installing...";
