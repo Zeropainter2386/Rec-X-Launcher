@@ -28,8 +28,10 @@ namespace RecXLauncher
     {
         const string Repo = "retrorecgwp-lgtm/Rec-X-Launcher";
         const string PartPrefix = "RecRoom2023April.zip.part";
+        const string ServerHost = "overthrow-synergy-overhung.ngrok-free.dev";
         static string BaseUrl => $"https://github.com/{Repo}/releases/latest/download/";
         static string LauncherUrl => $"https://github.com/{Repo}/releases/download/launcher/";
+        static string FilesUrl => $"https://github.com/{Repo}/releases/download/files/";
 
         readonly string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RecX");
         string GameDir => Path.Combine(root, "Game");
@@ -133,8 +135,6 @@ namespace RecXLauncher
             return bmp;
         }
 
-        // ---------- Launcher self-update ----------
-
         static int LocalLauncherVersion()
         {
             using var s = typeof(LauncherForm).Assembly.GetManifestResourceStream("launcher_version.txt");
@@ -230,12 +230,11 @@ namespace RecXLauncher
                 UpdateRate(null, EventArgs.Empty);
         }
 
-        // ---------- Game install / update ----------
-
         async Task CheckAsync()
         {
             string local = File.Exists(VersionFile) ? File.ReadAllText(VersionFile).Trim() : "";
             bool installed = FindExe() != null;
+            if (installed) EnsureServerConfig();
             try
             {
                 remoteVersion = (await http.GetStringAsync(BaseUrl + "version.txt")).Trim();
@@ -252,6 +251,99 @@ namespace RecXLauncher
             else SetMode(Mode.Play, $"Up to date. (Version {remoteVersion})");
         }
 
+        void EnsureServerConfig()
+        {
+            try
+            {
+                var exe = FindExe();
+                if (exe == null) return;
+                string cfgDir = Path.Combine(Path.GetDirectoryName(exe)!, "BepInEx", "config");
+                Directory.CreateDirectory(cfgDir);
+                string cfg = Path.Combine(cfgDir, "rec.patcher2023.cfg");
+                string line = "Address = " + ServerHost;
+
+                if (!File.Exists(cfg))
+                {
+                    File.WriteAllText(cfg, "[Server]\r\n\r\n" + line + "\r\n");
+                    return;
+                }
+
+                var lines = File.ReadAllLines(cfg).ToList();
+                bool inServer = false;
+                int idx = -1, serverHeader = -1;
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    string t = lines[i].Trim();
+                    if (t.StartsWith("[") && t.EndsWith("]"))
+                    {
+                        inServer = t.Equals("[Server]", StringComparison.OrdinalIgnoreCase);
+                        if (inServer) serverHeader = i;
+                        continue;
+                    }
+                    int equals = t.IndexOf('=');
+                    if (inServer && equals >= 0 && t.Substring(0, equals).Trim().Equals("Address", StringComparison.OrdinalIgnoreCase))
+                    {
+                        idx = i;
+                        break;
+                    }
+                }
+
+                if (idx >= 0)
+                {
+                    string address = lines[idx].Substring(lines[idx].IndexOf('=') + 1).Trim();
+                    if (address.Length != 0 && !address.Equals("localhost", StringComparison.OrdinalIgnoreCase)) return;
+                    lines[idx] = line;
+                }
+                else if (serverHeader >= 0)
+                {
+                    lines.Insert(serverHeader + 1, line);
+                }
+                else
+                {
+                    lines.Add("");
+                    lines.Add("[Server]");
+                    lines.Add(line);
+                }
+                File.WriteAllLines(cfg, lines);
+            }
+            catch { }
+        }
+
+        // Downloads small game files listed in files.txt on the "files" release (the plugin)
+        // and replaces any that changed. Each line: AssetName|path/inside/game/folder
+        async Task SyncFilesAsync()
+        {
+            var exe = FindExe();
+            if (exe == null) return;
+            string gameRoot = Path.GetFullPath(Path.GetDirectoryName(exe)!);
+            string manifest;
+            try { manifest = await http.GetStringAsync(FilesUrl + "files.txt"); }
+            catch { return; }
+
+            foreach (var raw in manifest.Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line == "" || line.StartsWith("#")) continue;
+                var parts = line.Split('|');
+                if (parts.Length != 2) continue;
+                string asset = parts[0].Trim();
+                string rel = parts[1].Trim().Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+                string target = Path.GetFullPath(Path.Combine(gameRoot, rel));
+                if (!target.StartsWith(gameRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
+
+                try
+                {
+                    status.Text = "Checking " + asset + "...";
+                    byte[] data = await http.GetByteArrayAsync(FilesUrl + Uri.EscapeDataString(asset));
+                    if (File.Exists(target) && File.ReadAllBytes(target).AsSpan().SequenceEqual(data)) continue;
+                    status.Text = "Updating " + asset + "...";
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    File.WriteAllBytes(target, data);
+                }
+                catch { }
+            }
+        }
+
         void SetMode(Mode m, string text)
         {
             mode = m;
@@ -266,14 +358,20 @@ namespace RecXLauncher
         async void OnClick(object? sender, EventArgs e)
         {
             if (busy) return;
-            if (mode == Mode.Play) { Launch(); return; }
             busy = true;
             action.Enabled = false;
             uninstall.Enabled = false;
             try
             {
+                if (mode == Mode.Play)
+                {
+                    await LaunchAsync();
+                    return;
+                }
                 await InstallAsync();
                 File.WriteAllText(VersionFile, remoteVersion);
+                EnsureServerConfig();
+                await SyncFilesAsync();
                 bar.Value = 100;
                 SetMode(Mode.Play, "Ready to play!");
             }
@@ -376,66 +474,17 @@ namespace RecXLauncher
                 ?? exes.FirstOrDefault();
         }
 
-        internal static void RepairServerAddress(string gameDirectory)
-        {
-            const string communityHost = "overthrow-synergy-overhung.ngrok-free.dev";
-            string config = Path.Combine(gameDirectory, "BepInEx", "config", "rec.patcher2023.cfg");
-            // With no config yet, RecPatcher uses its built-in community host.
-            if (!File.Exists(config)) return;
-
-            bool inServer = false, changed = false;
-            string[] lines;
-            System.Text.Encoding encoding;
-            using (var reader = new StreamReader(config, detectEncodingFromByteOrderMarks: true))
-            {
-                lines = reader.ReadToEnd().Split('\n');
-                encoding = reader.CurrentEncoding;
-            }
-
-            for (int i = 0; i < lines.Length; i++)
-            {
-                string line = lines[i].Trim();
-                if (line.StartsWith("[") && line.EndsWith("]"))
-                    inServer = line.Equals("[Server]", StringComparison.OrdinalIgnoreCase);
-                if (!inServer) continue;
-
-                int separator = line.IndexOf('=');
-                if (separator < 0 || !line.Substring(0, separator).Trim().Equals("Address", StringComparison.OrdinalIgnoreCase))
-                    continue;
-                if (!line.Substring(separator + 1).Trim().Equals("localhost", StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                lines[i] = lines[i].Replace("localhost", communityHost, StringComparison.OrdinalIgnoreCase);
-                changed = true;
-            }
-
-            if (!changed) return;
-            string temporary = config + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                File.WriteAllText(temporary, string.Join("\n", lines), encoding);
-                File.Replace(temporary, config, null);
-            }
-            finally { File.Delete(temporary); }
-        }
-
-        void Launch()
+        async Task LaunchAsync()
         {
             var exe = FindExe();
             if (exe == null) { SetMode(Mode.Install, "Game files missing - click INSTALL."); return; }
-            string gameDirectory = Path.GetDirectoryName(exe)!;
-            try
-            {
-                RepairServerAddress(gameDirectory);
-            }
-            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
-            {
-                MessageBox.Show("Could not update the RecX server address. " + ex.Message, "RecX Launcher");
-                return;
-            }
+            status.Text = "Checking game files...";
+            await SyncFilesAsync();
+            EnsureServerConfig();
+            status.Text = "Starting RecX...";
             Process.Start(new ProcessStartInfo(exe)
             {
-                WorkingDirectory = gameDirectory,
+                WorkingDirectory = Path.GetDirectoryName(exe)!,
                 UseShellExecute = true,
                 Arguments = launchInVr.Checked ? "+forcemode:vr" : "+forcemode:screen"
             });
