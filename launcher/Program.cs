@@ -28,7 +28,7 @@ namespace RecXLauncher
     {
         const string Repo = "retrorecgwp-lgtm/Rec-X-Launcher";
         const string PartPrefix = "RecRoom2023April.zip.part";
-        const string ServerHost = "overthrow-synergy-overhung.ngrok-free.dev";
+        const string ServerHost = "api.recx.lol";
         static string BaseUrl => $"https://github.com/{Repo}/releases/latest/download/";
         static string LauncherUrl => $"https://github.com/{Repo}/releases/download/launcher/";
         static string FilesUrl => $"https://github.com/{Repo}/releases/download/files/";
@@ -291,7 +291,7 @@ namespace RecXLauncher
                 if (idx >= 0)
                 {
                     string address = lines[idx].Substring(lines[idx].IndexOf('=') + 1).Trim();
-                    if (address.Length != 0 && !address.Equals("localhost", StringComparison.OrdinalIgnoreCase)) return;
+                   if (address.Equals(ServerHost, StringComparison.OrdinalIgnoreCase)) return;
                     lines[idx] = line;
                 }
                 else if (serverHeader >= 0)
