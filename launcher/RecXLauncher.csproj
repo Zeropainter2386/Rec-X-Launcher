@@ -9,6 +9,8 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="..\Logo.png" LogicalName="logo.png" Condition="Exists('..\Logo.png')" />
+    <EmbeddedResource Include="..\RecXUiSwap\release\RecXUiSwap.dll" LogicalName="RecXUiSwap.RecXUiSwap.dll" />
+    <EmbeddedResource Include="..\RecXUiSwap\release\logo.png" LogicalName="RecXUiSwap.logo.png" />
     <EmbeddedResource Include="launcher_version.txt" LogicalName="launcher_version.txt" Condition="Exists('launcher_version.txt')" />
   </ItemGroup>
 </Project>
