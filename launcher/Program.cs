@@ -309,6 +309,25 @@ namespace RecXLauncher
             catch { }
         }
 
+        static void InstallBundledUiFile(string directory, string fileName)
+        {
+            string target = Path.Combine(directory, fileName);
+            if (File.Exists(target)) return;
+
+            using var resource = typeof(LauncherForm).Assembly.GetManifestResourceStream("RecXUiSwap." + fileName)
+                ?? throw new InvalidDataException("Missing bundled UI file: " + fileName);
+            Directory.CreateDirectory(directory);
+            string temporary = Path.Combine(directory, Path.GetRandomFileName());
+            try
+            {
+                using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    resource.CopyTo(output);
+                try { File.Move(temporary, target); }
+                catch (IOException) when (File.Exists(target)) { } // Another launcher installed it first.
+            }
+            finally { File.Delete(temporary); }
+        }
+
         // Downloads small game files listed in files.txt on the "files" release (the plugin)
         // and replaces any that changed. Each line: AssetName|path/inside/game/folder
         async Task SyncFilesAsync()
@@ -316,6 +335,10 @@ namespace RecXLauncher
             var exe = FindExe();
             if (exe == null) return;
             string gameRoot = Path.GetFullPath(Path.GetDirectoryName(exe)!);
+            string uiDirectory = Path.Combine(gameRoot, "BepInEx", "plugins", "RecXUiSwap");
+            InstallBundledUiFile(uiDirectory, "RecXUiSwap.dll");
+            InstallBundledUiFile(uiDirectory, "logo.png");
+
             string manifest;
             try { manifest = await http.GetStringAsync(FilesUrl + "files.txt"); }
             catch { return; }
