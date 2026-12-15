@@ -1,6 +1,6 @@
 # Rec-X title screen logo
 
-RecXUiSwap is a BepInEx 6 IL2CPP plugin for the April 2023 Windows game. It replaces the logo on the connecting, connection error, Ready to Play, and switch-account loading pages before the canvas renders. The Ready to Play logo uses 90% of the original slot size and a vertical offset of 14% of the slot height.
+RecXUiSwap is a BepInEx 6 IL2CPP plugin for the April 2023 Windows game. It replaces the logo on the connecting, connection error, Ready to Play, and switch-account loading pages before the canvas renders, as soon as the `TitleScreenUI` object exists. It does not search the rest of the game's UI unless image logging, a background target, or a name-only target is configured. The Ready to Play logo uses 90% of the original slot size and a vertical offset of 14% of the slot height.
 
 ## Installation
 
