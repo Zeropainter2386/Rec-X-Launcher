@@ -63,7 +63,6 @@ namespace RecXUiSwap
         private RectTransform _readyRect;
         private Vector3 _readyOriginalScale;
         private Vector2 _readyOriginalPosition;
-        private bool _titleLoaded = true;
 
         public UiSwapBehaviour(IntPtr ptr) : base(ptr) { }
 
@@ -83,7 +82,7 @@ namespace RecXUiSwap
 
         private void ReplaceTitleLogos()
         {
-            if (!_titleLoaded)
+            if (!SceneManager.GetSceneByName("TitleScreen").isLoaded)
                 return;
 
             ReplaceTitleLogo(Plugin.LoadingLogoTarget.Value, ref _loadingLogo);
@@ -155,14 +154,6 @@ namespace RecXUiSwap
 
             float interval = Plugin.ScanInterval == null ? 2f : Plugin.ScanInterval.Value;
             _nextScan = Time.unscaledTime + Math.Max(0.5f, interval);
-
-            // Checked here on the same timer rather than on every rendered frame.
-            _titleLoaded = SceneManager.GetSceneByName("TitleScreen").isLoaded;
-            if (!_titleLoaded)
-            {
-                _loadingLogo = _errorLogo = _readyLogo = _switchAccountLogo = null;
-                RestoreReadyLayout();
-            }
 
             // The four title logos are swapped by ReplaceTitleLogos. Searching every UI image in the
             // game is only needed for the diagnostics log or for targets given by name rather than by
