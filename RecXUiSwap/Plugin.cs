@@ -19,7 +19,7 @@ namespace RecXUiSwap
     {
         public const string PluginGuid = "org.recx.uiswap";
         public const string PluginName = "RecX UI Image Swap";
-        public const string PluginVersion = "0.1.6";
+        public const string PluginVersion = "0.1.7";
 
         internal static ManualLogSource PluginLog;
         internal static ConfigEntry<string> LogoTarget;
@@ -63,6 +63,7 @@ namespace RecXUiSwap
         private RectTransform _readyRect;
         private Vector3 _readyOriginalScale;
         private Vector2 _readyOriginalPosition;
+        private bool _titleLoaded = true;
 
         public UiSwapBehaviour(IntPtr ptr) : base(ptr) { }
 
@@ -82,7 +83,7 @@ namespace RecXUiSwap
 
         private void ReplaceTitleLogos()
         {
-            if (!SceneManager.GetSceneByName("TitleScreen").isLoaded)
+            if (!_titleLoaded)
                 return;
 
             ReplaceTitleLogo(Plugin.LoadingLogoTarget.Value, ref _loadingLogo);
@@ -154,7 +155,35 @@ namespace RecXUiSwap
 
             float interval = Plugin.ScanInterval == null ? 2f : Plugin.ScanInterval.Value;
             _nextScan = Time.unscaledTime + Math.Max(0.5f, interval);
-            ScanImages();
+
+            // Checked here on the same timer rather than on every rendered frame.
+            _titleLoaded = SceneManager.GetSceneByName("TitleScreen").isLoaded;
+            if (!_titleLoaded)
+            {
+                _loadingLogo = _errorLogo = _readyLogo = _switchAccountLogo = null;
+                RestoreReadyLayout();
+            }
+
+            // The four title logos are swapped by ReplaceTitleLogos. Searching every UI image in the
+            // game is only needed for the diagnostics log or for targets given by name rather than by
+            // a TitleScreenUI path. It used to run every 2 seconds during play and caused the lag.
+            if (NeedsScan())
+                ScanImages();
+        }
+
+        private static bool NeedsScan()
+        {
+            return Plugin.LogImages.Value
+                || !string.IsNullOrWhiteSpace(Plugin.BackgroundTarget.Value)
+                || NeedsScan(Plugin.LogoTarget.Value)
+                || NeedsScan(Plugin.LoadingLogoTarget.Value)
+                || NeedsScan(Plugin.ReadyLogoTarget.Value)
+                || NeedsScan(Plugin.SwitchAccountLogoTarget.Value);
+        }
+
+        private static bool NeedsScan(string target)
+        {
+            return !string.IsNullOrWhiteSpace(target) && !target.StartsWith("TitleScreenUI/", StringComparison.Ordinal);
         }
 
         private void ScanImages()
@@ -169,11 +198,12 @@ namespace RecXUiSwap
                         continue;
 
                     LogImageOnce(image.gameObject, image.GetInstanceID(), "Image", image.sprite == null ? "<no sprite>" : image.sprite.name);
-                    TryReplace(image, "logo.png", Plugin.LogoTarget.Value);
-                    TryReplace(image, "logo.png", Plugin.LoadingLogoTarget.Value);
-                    TryReplace(image, "logo.png", Plugin.ReadyLogoTarget.Value);
-                    TryReplace(image, "logo.png", Plugin.SwitchAccountLogoTarget.Value);
-                    TryReplace(image, "background.png", Plugin.BackgroundTarget.Value);
+                    string path = null;
+                    TryReplace(image, "logo.png", Plugin.LogoTarget.Value, true, ref path);
+                    TryReplace(image, "logo.png", Plugin.LoadingLogoTarget.Value, true, ref path);
+                    TryReplace(image, "logo.png", Plugin.ReadyLogoTarget.Value, true, ref path);
+                    TryReplace(image, "logo.png", Plugin.SwitchAccountLogoTarget.Value, true, ref path);
+                    TryReplace(image, "background.png", Plugin.BackgroundTarget.Value, true, ref path);
                 }
 
                 RawImage[] rawImages = Resources.FindObjectsOfTypeAll<RawImage>();
@@ -184,8 +214,9 @@ namespace RecXUiSwap
                         continue;
 
                     LogImageOnce(image.gameObject, image.GetInstanceID(), "RawImage", image.texture == null ? "<no texture>" : image.texture.name);
-                    TryReplace(image, "logo.png", Plugin.LogoTarget.Value);
-                    TryReplace(image, "background.png", Plugin.BackgroundTarget.Value);
+                    string path = null;
+                    TryReplace(image, "logo.png", Plugin.LogoTarget.Value, false, ref path);
+                    TryReplace(image, "background.png", Plugin.BackgroundTarget.Value, false, ref path);
                 }
             }
             catch (Exception ex)
@@ -205,10 +236,22 @@ namespace RecXUiSwap
             Plugin.PluginLog.LogInfo("UI " + type + " scene='" + gameObject.scene.name + "' path='" + GetPath(gameObject.transform) + "' source='" + source + "'");
         }
 
-        private void TryReplace(Graphic graphic, string fileName, string target)
+        private void TryReplace(Graphic graphic, string fileName, string target, bool isImage, ref string path)
         {
-            if (string.IsNullOrWhiteSpace(target) || !Matches(graphic.gameObject, target))
+            // TitleScreenUI paths are handled by ReplaceTitleLogos before each canvas render.
+            if (string.IsNullOrWhiteSpace(target) || isImage && target.StartsWith("TitleScreenUI/", StringComparison.Ordinal))
                 return;
+
+            if (!string.Equals(graphic.gameObject.name, target, StringComparison.OrdinalIgnoreCase))
+            {
+                // Only a path can match here, so build it at most once per image and only when needed.
+                if (target.IndexOf('/') < 0)
+                    return;
+                if (path == null)
+                    path = GetPath(graphic.transform);
+                if (!string.Equals(path, target, StringComparison.OrdinalIgnoreCase))
+                    return;
+            }
 
             ApplyReplacement(graphic, fileName);
         }
@@ -277,12 +320,6 @@ namespace RecXUiSwap
                 Plugin.PluginLog.LogWarning("Could not load " + path + ": " + ex.Message);
                 return null;
             }
-        }
-
-        private static bool Matches(GameObject gameObject, string target)
-        {
-            return string.Equals(gameObject.name, target, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(GetPath(gameObject.transform), target, StringComparison.OrdinalIgnoreCase);
         }
 
         private static string GetPath(Transform transform)
